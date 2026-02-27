@@ -1,0 +1,8 @@
+[35mapp/src/main/java/com/kuju/minimalarchive/editor/EditorScreen.kt[m[36m:[m[32m261[m[36m:[m                                    vm.[1;31mupdateTrim[m(
+[35mapp/src/main/java/com/kuju/minimalarchive/editor/EditorViewModel.kt[m[36m:[m[32m66[m[36m:[m    fun [1;31mupdateTrim[m(rangeStartMs: Long, rangeEndMs: Long) {
+[35mapp/src/main/java/com/kuju/minimalarchive/ui/VideoEditScreen.kt[m[36m:[m[32m172[m[36m:[m                        viewModel.[1;31mupdateTrim[m(vmStartMs, vmEndMs)
+[35mapp/src/main/java/com/kuju/minimalarchive/ui/VideoEditViewModel.kt[m[36m:[m[32m163[m[36m:[m    fun [1;31mupdateTrim[m(relativeStartMs: Long, relativeEndMs: Long) {
+[35mapp/src/main/java/com/kuju/minimalarchive/ui/VideoEditViewModel.kt[m[36m:[m[32m172[m[36m:[m        Log.d(TAG, "[VM] [1;31mupdateTrim[m INPUT: relativeStartMs=$relativeStartMs, relativeEndMs=$relativeEndMs")
+[35mapp/src/main/java/com/kuju/minimalarchive/ui/VideoEditViewModel.kt[m[36m:[m[32m186[m[36m:[m            Log.w(TAG, "[VM] [1;31mupdateTrim[m WARN: baseLen <= MIN_TRIM_MS. Skip trim.")
+[35mapp/src/main/java/com/kuju/minimalarchive/ui/VideoEditViewModel.kt[m[36m:[m[32m200[m[36m:[m        Log.d(TAG, "[VM] [1;31mupdateTrim[m CLAMPED: relStart=$relStart, relEnd=$relEnd")
+[35mapp/src/main/java/com/kuju/minimalarchive/ui/VideoEditViewModel.kt[m[36m:[m[32m205[m[36m:[m        Log.d(TAG, "[VM] [1;31mupdateTrim[m FINAL ABS: newStartAbs=$newStartAbs, newEndAbs=$newEndAbs")
