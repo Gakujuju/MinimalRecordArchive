@@ -2,6 +2,7 @@ package com.kuju.minimalarchive.editor
 
 import android.content.Intent
 import android.net.Uri
+import android.util.Log
 import android.view.ViewGroup
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -53,7 +54,14 @@ import androidx.media3.ui.PlayerView
 import com.kuju.minimalarchive.editor.player.PlayerHolder
 import kotlinx.coroutines.delay
 import kotlin.math.max
-import kotlin.math.roundToLong
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+private const val TAG = "TrimDbg"
+
+// ステップ化（Float誤差を実害ゼロへ）
+private const val STEP_MS = 33L
+private const val MIN_TRIM_MS = 200L
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -64,7 +72,6 @@ fun EditorScreen(vm: EditorViewModel = viewModel()) {
     val playerHolder = remember { PlayerHolder(ctx) }
     DisposableEffect(Unit) { onDispose { playerHolder.release() } }
 
-    // まず音が出る条件を最低限固める（本当はPlayerHolder側でやるのが理想）
     LaunchedEffect(Unit) {
         try {
             val attrs = AudioAttributes.Builder()
@@ -75,7 +82,6 @@ fun EditorScreen(vm: EditorViewModel = viewModel()) {
             playerHolder.player.volume = 1f
             playerHolder.player.playWhenReady = false
         } catch (_: Throwable) {
-            // ここで落ちることは稀だが、念のため握る
         }
     }
 
@@ -88,14 +94,12 @@ fun EditorScreen(vm: EditorViewModel = viewModel()) {
                     Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
                 ctx.contentResolver.takePersistableUriPermission(uri, flags)
             } catch (_: Throwable) {
-                // 端末によっては取れないので無視（読めればOK）
             }
             vm.setSource(uri)
             playerHolder.setSource(uri)
         }
     }
 
-    // クリップ選択が変わったらプレイヤに反映
     LaunchedEffect(state.selectedClipIndex, state.clips) {
         val idx = state.selectedClipIndex
         if (idx in state.clips.indices) {
@@ -108,7 +112,6 @@ fun EditorScreen(vm: EditorViewModel = viewModel()) {
         }
     }
 
-    // プレイヤ位置を定期取得（UI反映）
     LaunchedEffect(Unit) {
         while (true) {
             val p = playerHolder.player
@@ -118,7 +121,6 @@ fun EditorScreen(vm: EditorViewModel = viewModel()) {
         }
     }
 
-    // In/Out ループ（プレビュー）
     LaunchedEffect(state.isPlaying, state.selectedClipIndex, state.clips, state.playerPositionMs) {
         val idx = state.selectedClipIndex
         if (!state.isPlaying) return@LaunchedEffect
@@ -191,7 +193,6 @@ fun EditorScreen(vm: EditorViewModel = viewModel()) {
             }
 
             item {
-                // PlayerView (Media3)
                 AndroidView(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -211,7 +212,6 @@ fun EditorScreen(vm: EditorViewModel = viewModel()) {
                     }
                 )
 
-                // pos は Rowから外して縦折れ防止
                 Spacer(Modifier.height(6.dp))
                 Text(
                     text = "pos: ${formatMs(state.playerPositionMs)}",
@@ -230,38 +230,77 @@ fun EditorScreen(vm: EditorViewModel = viewModel()) {
                         if (selectedClip == null) {
                             Text("クリップ未選択")
                         } else {
-                            // 重要：スライダーは「クリップ長(0..clipLen)」で操作し、
-                            // VMへは「絶対時刻(startMs + offset)」で渡す
-                            val clipLen = max(1L, selectedClip.endMs - selectedClip.startMs)
+                            // base範囲が“伸縮できる上限”
+                            val baseStart = min(selectedClip.baseStartMs, selectedClip.baseEndMs)
+                            val baseEnd = max(selectedClip.baseStartMs, selectedClip.baseEndMs)
+                            val baseLen = max(0L, baseEnd - baseStart)
 
-                            // 現在のトリム範囲を相対化
-                            val initialRelStart = 0f
-                            val initialRelEnd = clipLen.toFloat()
+                            // 現在トリム範囲を相対化（0..baseLen）
+                            val relStartMs = (min(selectedClip.startMs, selectedClip.endMs) - baseStart).coerceIn(0L, baseLen)
+                            val relEndMs = (max(selectedClip.startMs, selectedClip.endMs) - baseStart).coerceIn(0L, baseLen)
 
-                            // ここは「今のselectedClip.start/end」を基準に相対表示にする
-                            var rsRel by remember(selectedClip.startMs, selectedClip.endMs) {
-                                // クリップ自体がトリム済みなら start/end が変わる。
-                                // ただ、UIは「選択中クリップ範囲」を編集するので、相対は常に 0..clipLen
-                                mutableStateOf(initialRelStart..initialRelEnd)
+                            // steps 設計
+                            val maxStep = max(1, (baseLen / STEP_MS).toInt())
+                            val minLenSteps = max(1, ((MIN_TRIM_MS + STEP_MS - 1L) / STEP_MS).toInt())
+
+                            fun snapStep(v: Float): Int = v.roundToInt().coerceIn(0, maxStep)
+                            fun stepToMs(step: Int): Long {
+                                // 端まで行った時は baseLen ぴったりに吸着（余りを吸収）
+                                return if (step >= maxStep) baseLen else step.toLong() * STEP_MS
+                            }
+
+                            val initialStepStart = snapStep((relStartMs / STEP_MS.toFloat()))
+                            val initialStepEnd = snapStep((relEndMs / STEP_MS.toFloat())).coerceAtLeast(initialStepStart + minLenSteps)
+
+                            var rsSteps by remember(selectedClip.baseStartMs, selectedClip.baseEndMs, selectedClip.startMs, selectedClip.endMs) {
+                                mutableStateOf(initialStepStart.toFloat()..initialStepEnd.toFloat())
+                            }
+
+                            // UIログ（必須）
+                            LaunchedEffect(baseLen, maxStep) {
+                                Log.d(TAG, "[UI] baseLen=$baseLen STEP_MS=$STEP_MS maxStep=$maxStep minLenSteps=$minLenSteps")
                             }
 
                             RangeSlider(
-                                value = rsRel,
-                                valueRange = 0f..clipLen.toFloat(),
+                                value = rsSteps,
+                                valueRange = 0f..maxStep.toFloat(),
                                 onValueChange = { new ->
-                                    val s = new.start.coerceIn(0f, clipLen.toFloat())
-                                    val e = new.endInclusive.coerceIn(0f, clipLen.toFloat())
-                                    val fixed = if (e - s < 1f) (s..(s + 1f)) else (s..e)
-                                    rsRel = fixed
+                                    var s = snapStep(new.start)
+                                    var e = snapStep(new.endInclusive)
+
+                                    if (e < s) {
+                                        val tmp = s
+                                        s = e
+                                        e = tmp
+                                    }
+
+                                    if (e - s < minLenSteps) {
+                                        e = (s + minLenSteps).coerceAtMost(maxStep)
+                                        if (e - s < minLenSteps) {
+                                            s = (e - minLenSteps).coerceAtLeast(0)
+                                        }
+                                    }
+
+                                    rsSteps = s.toFloat()..e.toFloat()
                                 },
                                 onValueChangeFinished = {
-                                    val newAbsStart = selectedClip.startMs + rsRel.start.roundToLong()
-                                    val newAbsEnd = selectedClip.startMs + rsRel.endInclusive.roundToLong()
+                                    val stepStart = snapStep(rsSteps.start)
+                                    val stepEnd = snapStep(rsSteps.endInclusive)
+
+                                    val newRelStart = stepToMs(stepStart)
+                                    val newRelEnd = stepToMs(stepEnd)
+
+                                    Log.d(
+                                        TAG,
+                                        "[UI] relStartMs=$relStartMs relEndMs=$relEndMs stepStart=$stepStart stepEnd=$stepEnd -> VM relativeStartMs=$newRelStart relativeEndMs=$newRelEnd"
+                                    )
 
                                     vm.updateTrim(
-                                        rangeStartMs = newAbsStart,
-                                        rangeEndMs = newAbsEnd
+                                        relativeStartMs = newRelStart,
+                                        relativeEndMs = newRelEnd
                                     )
+
+                                    val newAbsStart = baseStart + newRelStart
                                     playerHolder.player.seekTo(newAbsStart)
                                 }
                             )
@@ -270,15 +309,23 @@ fun EditorScreen(vm: EditorViewModel = viewModel()) {
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
+                                Text("BASE: ${formatMs(baseStart)} - ${formatMs(baseEnd)}")
+                                Text("LEN: ${formatMs(baseLen)}")
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
                                 Text("IN: ${formatMs(selectedClip.startMs)}")
                                 Text("OUT: ${formatMs(selectedClip.endMs)}")
-                                Text("LEN: ${formatMs(max(0L, selectedClip.endMs - selectedClip.startMs))}")
+                                Text("TRIM: ${formatMs(max(0L, selectedClip.endMs - selectedClip.startMs))}")
                             }
 
                             Divider()
 
                             Text(
-                                text = "※スライダーは「クリップ内(相対)」を編集 → 反映後にクリップのIN/OUTが更新されます",
+                                text = "※ steps化（STEP_MS=$STEP_MS）＋base範囲基準で非破壊トリム。何度でも伸縮できます。",
                                 style = MaterialTheme.typography.bodySmall
                             )
                         }
@@ -311,6 +358,7 @@ fun EditorScreen(vm: EditorViewModel = viewModel()) {
                 ) {
                     Column(Modifier.padding(10.dp)) {
                         Text("Clip #$i  ${formatMs(c.startMs)} - ${formatMs(c.endMs)}")
+                        Text("base: ${formatMs(c.baseStartMs)} - ${formatMs(c.baseEndMs)}", style = MaterialTheme.typography.bodySmall)
                         Text("uri: ${c.uri}", style = MaterialTheme.typography.bodySmall)
                     }
                 }
@@ -344,7 +392,6 @@ fun EditorScreen(vm: EditorViewModel = viewModel()) {
                     }
                 }
 
-                // bottomBarに隠れない余白
                 Spacer(Modifier.height(90.dp))
             }
         }
@@ -379,7 +426,6 @@ private fun EditorBottomBar(
                 .fillMaxWidth()
                 .padding(12.dp)
         ) {
-            // 進捗は必ず見える（export中は不定でも可だが、今は数値がある前提）
             if (isExporting) {
                 LinearProgressIndicator(
                     progress = { exportProgress01.coerceIn(0f, 1f) },
@@ -393,7 +439,6 @@ private fun EditorBottomBar(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // 再生/停止
                 FilledTonalButton(
                     enabled = hasSelection && !isExporting,
                     onClick = onTogglePlay,
@@ -402,7 +447,6 @@ private fun EditorBottomBar(
                     Text(if (isPlaying) "停止" else "再生")
                 }
 
-                // Split
                 OutlinedButton(
                     enabled = hasSelection && !isExporting,
                     onClick = onSplit,
@@ -411,7 +455,6 @@ private fun EditorBottomBar(
                     Text("Split")
                 }
 
-                // Delete（危険操作）
                 OutlinedButton(
                     enabled = hasSelection && !isExporting,
                     onClick = onDelete,
@@ -441,7 +484,7 @@ private fun EditorBottomBar(
                 ) { Text("↓") }
 
                 Button(
-                    enabled = (hasSelection || true) && !isExporting, // クリップが0でもexportさせないなら条件をstate.clips.isNotEmpty()に
+                    enabled = !isExporting,
                     onClick = onExport,
                     modifier = Modifier.width(200.dp).height(44.dp)
                 ) {
